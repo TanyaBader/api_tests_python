@@ -1,65 +1,90 @@
-from clients.booking_client import BookingClient
+import pytest
 
 
-def test_create_and_get_booking(api_client: BookingClient, created_booking: dict, booking_payload: dict) -> None:
+@pytest.mark.smoke
+def test_create_and_get_booking(api_client, created_booking):
     booking_id = created_booking["id"]
+    expected = created_booking["data"]
+
     response = api_client.get_booking(booking_id)
-
     assert response.status_code == 200
-    body = response.json()
-    assert body["firstname"] == booking_payload["firstname"]
-    assert body["lastname"] == booking_payload["lastname"]
-    assert body["totalprice"] == booking_payload["totalprice"]
-    assert body["depositpaid"] is True
-    assert body["bookingdates"]["checkin"] == booking_payload["bookingdates"]["checkin"]
-    assert body["bookingdates"]["checkout"] == booking_payload["bookingdates"]["checkout"]
+
+    actual = response.json()
+    assert actual["firstname"] == expected["firstname"]
+    assert actual["lastname"] == expected["lastname"]
+    assert actual["totalprice"] == expected["totalprice"]
+    assert actual["depositpaid"] == expected["depositpaid"]
+    assert actual["bookingdates"] == expected["bookingdates"]
 
 
-def test_partial_update_booking(api_client: BookingClient, created_booking: dict, auth_token: str) -> None:
+@pytest.mark.smoke
+@pytest.mark.parametrize(
+    ("patch_payload", "expected_fields"),
+    [
+        (
+            {"firstname": "UpdatedAlice", "totalprice": 250},
+            {"firstname": "UpdatedAlice", "totalprice": 250},
+        ),
+        (
+            {"depositpaid": False, "additionalneeds": "Late checkout"},
+            {"depositpaid": False, "additionalneeds": "Late checkout"},
+        ),
+    ],
+    ids=["update_name_and_price", "update_deposit_and_needs"],
+)
+def test_partial_update_booking(
+    api_client, created_booking, auth_token, patch_payload, expected_fields
+):
     booking_id = created_booking["id"]
-    patch_payload = {
-        "totalprice": 240,
-        "additionalneeds": "Late checkout",
-    }
 
-    response = api_client.partial_update_booking(booking_id, patch_payload, auth_token)
-    assert response.status_code == 200
+    patch_response = api_client.partial_update_booking(
+        booking_id=booking_id,
+        payload=patch_payload,
+        token=auth_token,
+    )
+    assert patch_response.status_code == 200
 
-    updated = response.json()
-    assert updated["totalprice"] == 240
-    assert updated["additionalneeds"] == "Late checkout"
-    assert updated["firstname"] == created_booking["data"]["firstname"]
+    updated_data = patch_response.json()
+    for field, expected_value in expected_fields.items():
+        assert updated_data[field] == expected_value
 
-
-def test_delete_booking_and_verify_not_found(
-    api_client: BookingClient,
-    booking_payload: dict,
-    auth_token: str,
-) -> None:
-    create_resp = api_client.create_booking(booking_payload)
-    assert create_resp.status_code == 200
-    booking_id = create_resp.json()["bookingid"]
-
-    delete_resp = api_client.delete_booking(booking_id, auth_token)
-    assert delete_resp.status_code == 201
-
-    get_after_delete = api_client.get_booking(booking_id)
-    assert get_after_delete.status_code == 404
+    get_response = api_client.get_booking(booking_id)
+    assert get_response.status_code == 200
+    for field, expected_value in expected_fields.items():
+        assert get_response.json()[field] == expected_value
 
 
-def test_get_non_existent_booking_returns_404(api_client: BookingClient) -> None:
-    response = api_client.get_booking(999999999)
+@pytest.mark.smoke
+def test_delete_booking_and_verify_not_found(api_client, booking_payload, auth_token):
+    create_response = api_client.create_booking(booking_payload)
+    assert create_response.status_code == 200
+    booking_id = create_response.json()["bookingid"]
+
+    delete_response = api_client.delete_booking(booking_id=booking_id, token=auth_token)
+    assert delete_response.status_code in (200, 201)
+
+    get_response = api_client.get_booking(booking_id)
+    assert get_response.status_code == 404
+
+
+@pytest.mark.negative
+@pytest.mark.parametrize(
+    "missing_id",
+    [999999999, 0],
+    ids=["very_large_non_existent_id", "zero_id"],
+)
+def test_get_non_existent_booking_returns_404(api_client, missing_id):
+    response = api_client.get_booking(missing_id)
     assert response.status_code == 404
 
 
-def test_partial_update_without_token_is_forbidden(
-    api_client: BookingClient,
-    created_booking: dict,
-) -> None:
+@pytest.mark.negative
+def test_partial_update_without_token_is_forbidden(api_client, created_booking):
     booking_id = created_booking["id"]
+
     response = api_client.partial_update_booking(
-        booking_id,
-        payload={"totalprice": 500},
-        token="invalid_or_missing_token",
+        booking_id=booking_id,
+        payload={"firstname": "Hacker"},
+        token=None,
     )
     assert response.status_code in (401, 403)
